@@ -66,7 +66,7 @@ Fill in one row per run, then summarise the decision in ADR-0019.
 | dev container (Claude Code cloud, not a candidate) | 2026-12-01 | kernel 6.18, Ubuntu 24.04, docker | 12/13 PASS; P13 VLAN FAIL | `CONFIG_VLAN_8021Q=n` and no modules (P17): shows why kernel control matters. XDP test-run ≈ 12 ns/packet. |
 | A · ubuntu-latest ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46712815237)) | 2026-12-01 | Ubuntu **26.04.1**, kernel **7.0.0-1020-azure**, 4 CPU, 16 GB, Azure | 12/12 PASS | VETH/8021Q/PKTGEN as modules, all load; `/dev/kvm` rw; XDP test-run ≈ 41 ns/packet |
 | A · ubuntu-24.04 (same run) | 2026-12-01 | Ubuntu 24.04.5, kernel **7.0.0-1018-aws**, 4 CPU, 16 GB, AWS | 12/12 PASS | Same as above; XDP test-run ≈ 9 ns/packet. Kernel is neither the 6.6 floor nor Debian 13's 6.12, and moves with the image. |
-| C · 6.6.157 (run 46712815237) | 2026-12-01 | — | — | Hung: no output for 14 min after the kernel pull, cancelled. Workflow now has boot smoke tests, per-probe progress and timeouts. |
+| C · all kernels on ubuntu-latest (runs 46712815237, [46716086194](https://github.com/v-claude-gh/songbird-fw/actions/runs/46716086194)) | 2026-12-01 | Ubuntu 26.04, QEMU 10.2.1, KVM | — | Guest never returns: even `vimto exec -- sh -c uname` as runner user times out at 180 s (QEMU killed). Not our probes, not sudo. Suspect: vimto 0.4.0 vs QEMU 10.2 (documented as working with 8.1.3). |
 | C · 6.12.111 | | | | |
 | C · longterm | | | | |
 | B · Proxmox Debian 13 | | | | |
