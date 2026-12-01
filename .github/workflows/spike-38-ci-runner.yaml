@@ -55,77 +55,80 @@ jobs:
           path: spikes/38-ci-runner/report.json
           if-no-files-found: ignore
 
-  # Option C: same binary, run inside a QEMU/KVM guest with a pinned kernel (vimto
-  # + cilium/ci-kernels). Kernel tags are full versions: the image registry keeps
-  # no bare "6.6"/"6.12" tags and may delete old ones; bump them if a pull fails.
+  # Option C: same binary, run inside a QEMU/KVM guest with a pinned kernel.
+  # First attempt used vimto + cilium/ci-kernels and hung at boot on both
+  # ubuntu-latest (QEMU 10.2) and ubuntu-24.04 (QEMU 8.2): runs 46712815237,
+  # 46716086194, 46717053397. This attempt uses virtme-ng (vng), which shares
+  # the runner's root filesystem with the guest, so the userspace tools are the
+  # runner's and only the kernel changes.
   nested:
-    name: "C · nested VM, kernel ${{ matrix.kernel }}"
-    # ubuntu-latest (26.04, QEMU 10.2) hung at boot in runs 46712815237 and
-    # 46716086194; vimto documents QEMU 8.1.3 as known to work, 24.04 ships 8.2.
-    runs-on: ubuntu-24.04
+    name: "C · virtme-ng, ${{ matrix.kernel }} on ${{ matrix.runner }}"
+    runs-on: ${{ matrix.runner }}
     continue-on-error: true
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        kernel: ["6.6.157", "6.12.111", "longterm"]
+        include:
+          - { runner: ubuntu-24.04, kernel: debian-13 }   # Debian 13 kernel package, the 0.1 target (ADR-0013)
+          - { runner: ubuntu-latest, kernel: debian-13 }  # same, with QEMU 10.2
+          - { runner: ubuntu-24.04, kernel: v6.6 }        # Ubuntu mainline build of the 6.6 floor
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: spikes/38-ci-runner/go.mod
           cache-dependency-path: spikes/38-ci-runner/go.sum
-      - name: Toolchain + QEMU
+      - name: Toolchain + QEMU + virtme-ng
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends clang llvm libbpf-dev iproute2 iputils-ping kmod qemu-system-x86
+          sudo apt-get install -y -q --no-install-recommends clang llvm libbpf-dev iproute2 iputils-ping kmod \
+            qemu-system-x86 busybox-static virtiofsd python3-pip pipx
+          sudo pipx install --global virtme-ng || sudo pip install --break-system-packages virtme-ng
           qemu-system-x86_64 --version | head -1
+          vng --version
       - name: KVM access
         run: |
           ls -l /dev/kvm || { echo "::warning::/dev/kvm missing on this runner"; exit 1; }
           sudo chmod 0666 /dev/kvm
-      - name: Install vimto
-        run: CGO_ENABLED=0 go install lmb.io/vimto@latest
+      - name: Fetch kernel
+        id: kernel
+        run: |
+          if [ "${{ matrix.kernel }}" = debian-13 ]; then
+            vmlinuz=$(./vng/fetch-debian-kernel.sh "$RUNNER_TEMP/kernel")
+            sudo chmod a+r "$vmlinuz"
+            echo "run=$vmlinuz" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=${{ matrix.kernel }}" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build (bpf2go + static test binary)
         run: |
           go generate ./...
           CGO_ENABLED=0 go test -c -o probe.test .
-      # Boot checks isolate "the VM does not start" from "a probe hangs". The first
-      # run of 46712815237 printed nothing for 14 minutes after the kernel pull.
-      - name: Boot smoke test (guest, runner user)
-        timeout-minutes: 4
+      - name: Boot smoke test (guest, root, verbose console)
+        timeout-minutes: 6
         run: |
           start=$(date +%s)
-          timeout -k 10 180 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
-            exec -- sh -c 'uname -a; id; ls /usr/sbin/ip /usr/bin/ping /bin/bash 2>&1; true'
-          echo "boot smoke (user): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Boot smoke test (guest, root)
-        timeout-minutes: 4
-        run: |
-          start=$(date +%s)
-          sudo timeout -k 10 180 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
-            exec -- sh -c 'uname -a; id'
+          sudo timeout -k 10 300 vng --verbose --user root -m 2G -p 2 -r "${{ steps.kernel.outputs.run }}" \
+            --exec 'uname -a; id; cat /proc/cmdline; ls /usr/lib/modules'
           echo "boot smoke (root): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run probes in the guest as root
-        timeout-minutes: 6
+        timeout-minutes: 8
         env:
-          SPIKE_TITLE: "option C, guest kernel ${{ matrix.kernel }}"
+          SPIKE_TITLE: "option C, virtme-ng, kernel ${{ matrix.kernel }} on ${{ matrix.runner }}"
         run: |
-          # vimto runs the command as the invoking user; sudo makes that root.
-          # The report is written to the shared repository path, then copied to the summary.
           start=$(date +%s)
           set +e
-          sudo env "PATH=$PATH" SPIKE_TITLE="$SPIKE_TITLE" SPIKE_REPORT_MD="$PWD/report.md" SPIKE_REPORT_JSON="$PWD/report.json" \
-            timeout -k 10 300 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
-            exec -- ./probe.test -test.v
+          sudo timeout -k 10 400 vng --user root -m 2G -p 2 --rwdir "$PWD" -r "${{ steps.kernel.outputs.run }}" \
+            --exec "cd '$PWD' && SPIKE_TITLE='$SPIKE_TITLE' SPIKE_REPORT_MD='$PWD/report.md' SPIKE_REPORT_JSON='$PWD/report.json' ./probe.test -test.v"
           rc=$?
           set -e
-          echo "guest run: exit $rc, $(( $(date +%s) - start )) s wall clock" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "guest run: exit $rc, $(( $(date +%s) - start )) s wall clock (boot included)" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; else echo "no report written by the guest" >> "$GITHUB_STEP_SUMMARY"; fi
           exit $rc
       - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: report-C-${{ matrix.kernel }}
+          name: report-C-${{ matrix.kernel }}-${{ matrix.runner }}
           path: spikes/38-ci-runner/report.json
           if-no-files-found: ignore

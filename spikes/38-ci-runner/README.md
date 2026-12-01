@@ -13,7 +13,7 @@
 |---|---|---|
 | **A** | GitHub-hosted `ubuntu-*`, tests run on the runner VM with `sudo` | workflow job `hosted` |
 | **B** | Self-hosted on the Proxmox lab (Debian 13 VM) | by hand, see below (no self-hosted runner is registered for a spike) |
-| **C** | GitHub-hosted, tests run in a nested QEMU/KVM guest with a pinned kernel (`vimto` + `ghcr.io/cilium/ci-kernels`) | workflow job `nested` (kernels 6.6, 6.12, longterm) |
+| **C** | GitHub-hosted, tests run in a nested QEMU/KVM guest with a pinned kernel | workflow job `nested`: `virtme-ng` with the Debian 13 kernel package (`vng/fetch-debian-kernel.sh`) and the Ubuntu mainline 6.6 build. A first attempt with `vimto` + `cilium/ci-kernels` hung at boot (see Results). |
 
 D (hybrid: A or C per PR, Proxmox for nightly/bench on `main` only) is a combination of the above and needs no separate measurement.
 
@@ -67,8 +67,10 @@ Fill in one row per run, then summarise the decision in ADR-0019.
 | A · ubuntu-latest ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46712815237)) | 2026-12-01 | Ubuntu **26.04.1**, kernel **7.0.0-1020-azure**, 4 CPU, 16 GB, Azure | 12/12 PASS | VETH/8021Q/PKTGEN as modules, all load; `/dev/kvm` rw; XDP test-run ≈ 41 ns/packet |
 | A · ubuntu-24.04 (same run) | 2026-12-01 | Ubuntu 24.04.5, kernel **7.0.0-1018-aws**, 4 CPU, 16 GB, AWS | 12/12 PASS | Same as above; XDP test-run ≈ 9 ns/packet. Kernel is neither the 6.6 floor nor Debian 13's 6.12, and moves with the image. |
 | C · all kernels on ubuntu-latest (runs 46712815237, [46716086194](https://github.com/v-claude-gh/songbird-fw/actions/runs/46716086194)) | 2026-12-01 | Ubuntu 26.04, QEMU 10.2.1, KVM | — | Guest never returns: even `vimto exec -- sh -c uname` as runner user times out at 180 s (QEMU killed). Not our probes, not sudo. Suspect: vimto 0.4.0 vs QEMU 10.2 (documented as working with 8.1.3). |
-| C · 6.12.111 | | | | |
-| C · longterm | | | | |
+| C · vimto, all kernels on ubuntu-24.04 ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46717053397)) | 2026-12-01 | Ubuntu 24.04, QEMU 8.2.2, KVM | — | Same hang at the boot smoke test: QEMU version ruled out. vimto abandoned for virtme-ng. |
+| C · virtme-ng, Debian 13 kernel, ubuntu-24.04 | | | | |
+| C · virtme-ng, Debian 13 kernel, ubuntu-latest | | | | |
+| C · virtme-ng, mainline v6.6, ubuntu-24.04 | | | | |
 | B · Proxmox Debian 13 | | | | |
 
 ## Questions the results must answer
