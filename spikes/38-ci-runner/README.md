@@ -64,14 +64,14 @@ Fill in one row per run, then summarise the decision in ADR-0019.
 | Run | Date | Env | Required probes | Notes |
 |---|---|---|---|---|
 | dev container (Claude Code cloud, not a candidate) | 2026-12-01 | kernel 6.18, Ubuntu 24.04, docker | 12/13 PASS; P13 VLAN FAIL | `CONFIG_VLAN_8021Q=n` and no modules (P17): shows why kernel control matters. XDP test-run ≈ 12 ns/packet. |
-| A · ubuntu-latest ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46712815237)) | 2026-12-01 | Ubuntu **26.04.1**, kernel **7.0.0-1020-azure**, 4 CPU, 16 GB, Azure | 12/12 PASS | VETH/8021Q/PKTGEN as modules, all load; `/dev/kvm` rw; XDP test-run ≈ 41 ns/packet |
+| A · ubuntu-latest ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46712815237); 12/12 again in the 3 later runs) | 2026-12-01 | Ubuntu **26.04.1**, kernel **7.0.0-1020-azure**, 4 CPU, 16 GB, Azure | 12/12 PASS | VETH/8021Q/PKTGEN as modules, all load; `/dev/kvm` rw; XDP test-run ≈ 41 ns/packet |
 | A · ubuntu-24.04 (same run) | 2026-12-01 | Ubuntu 24.04.5, kernel **7.0.0-1018-aws**, 4 CPU, 16 GB, AWS | 12/12 PASS | Same as above; XDP test-run ≈ 9 ns/packet. Kernel is neither the 6.6 floor nor Debian 13's 6.12, and moves with the image. |
 | C · all kernels on ubuntu-latest (runs 46712815237, [46716086194](https://github.com/v-claude-gh/songbird-fw/actions/runs/46716086194)) | 2026-12-01 | Ubuntu 26.04, QEMU 10.2.1, KVM | — | Guest never returns: even `vimto exec -- sh -c uname` as runner user times out at 180 s (QEMU killed). Not our probes, not sudo. Suspect: vimto 0.4.0 vs QEMU 10.2 (documented as working with 8.1.3). |
 | C · vimto, all kernels on ubuntu-24.04 ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46717053397)) | 2026-12-01 | Ubuntu 24.04, QEMU 8.2.2, KVM | — | Same hang at the boot smoke test: QEMU version ruled out. vimto abandoned for virtme-ng. |
 | C · virtme-ng, Debian 13 kernel 6.12.117, ubuntu-latest ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46719477848)) | 2026-12-01 | QEMU 10.2, KVM, `microvm` machine | — | Guest console visible: kernel boots, stops at 0.35 s after `ACPI: Core revision` (ACPI/timer init on the `microvm` machine). Retried with `--disable-microvm`. |
-| C · virtme-ng, Debian 13 kernel, ubuntu-24.04 | | | | |
-| C · virtme-ng, Debian 13 kernel, ubuntu-latest | | | | |
-| C · virtme-ng, mainline v6.6, ubuntu-24.04 | | | | |
+| C · virtme-ng `--disable-microvm`, Debian 13 kernel 6.12.117, ubuntu-24.04 ([run](https://github.com/v-claude-gh/songbird-fw/actions/runs/46720918991)) | 2026-12-01 | QEMU 8.2.2, KVM, 2 vCPU, 2 GB guest | 12/12 PASS | Boot ≈ 5 s; probes in guest 5 s; job 85 s total. XDP test-run ≈ 9 ns/packet. veth, 8021q, pktgen loaded from the Debian modules. |
+| C · same, Debian 13 kernel 6.12.117, ubuntu-latest (same run) | 2026-12-01 | QEMU 10.2.1, KVM | 12/12 PASS | Job 64 s total; probes in guest 9 s. Works with both QEMU versions. |
+| C · same, Ubuntu mainline 6.6.0, ubuntu-24.04 (same run) | 2026-12-01 | QEMU 8.2.2, KVM | 12/12 PASS | ADR-0013 floor verified: TCX, XDP native/generic, VLAN all work on 6.6. Job 80 s total. |
 | B · Proxmox Debian 13 | | | | |
 
 ## Questions the results must answer
@@ -79,3 +79,11 @@ Fill in one row per run, then summarise the decision in ADR-0019.
 1. Does A pass every required probe, and which kernel does it give us (and does it change between `ubuntu-24.04` and `ubuntu-latest`)?
 2. Does C boot on a hosted runner (`/dev/kvm`), how long does it take, and do the ci-kernels have veth/VLAN/netns (P17) and the tools (P18)? If not, would our own kernel image (Debian 13 config) be needed?
 3. Is B's result different from A/C in anything the 0.1 suites need, beyond kernel control and native XDP on passthrough NICs (which only the Bench environment needs)?
+
+### Findings so far
+
+- **A** passes every required probe, but on kernel 7.0 (`-aws` or `-azure`, depending on the machine drawn): neither the 6.6 floor nor the Debian 13 target, and it changes with the runner image.
+- **C** passes every required probe on the **exact Debian 13 kernel** (6.12.117) and on **6.6**, on both runner images, for ~35–55 s more per job than A (QEMU/virtme-ng install, kernel download, ~5–10 s boot). The kernel is chosen by us and can be a matrix.
+- **C needs QEMU's standard PC machine** (`vng --disable-microvm`): on the default `microvm` machine every guest kernel stopped right after `ACPI: Core revision`. vimto (which also hung) was not retried with that fix.
+- P17 reports no kernel config inside the C guest (Debian keeps it in `/boot`, which the guest does not see): informational only.
+- **B** not measured yet.
