@@ -1,0 +1,109 @@
+# Spike for issue #38 (CI runner for privileged netns tests).
+# Throw-away: delete together with spikes/38-ci-runner/ once ADR-0019 is written.
+# Every job publishes its probe table in the run summary; read it there.
+name: spike-38-ci-runner
+
+on:
+  push:
+    branches: ["spike/38-*"]
+    paths: ["spikes/38-ci-runner/**", ".github/workflows/spike-38-ci-runner.yaml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: spikes/38-ci-runner
+
+jobs:
+  # Option A: the test binary runs directly on the GitHub-hosted VM, with sudo.
+  hosted:
+    name: "A · hosted ${{ matrix.runner }}"
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: spikes/38-ci-runner/go.mod
+          cache-dependency-path: spikes/38-ci-runner/go.sum
+      - name: Toolchain (clang, libbpf headers, iproute2)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang llvm libbpf-dev iproute2 iputils-ping kmod
+          clang --version | head -1
+      - name: Build (bpf2go + test binary)
+        run: |
+          go generate ./...
+          CGO_ENABLED=0 go test -c -o probe.test .
+      - name: Run probes as root
+        env:
+          SPIKE_TITLE: "option A, ${{ matrix.runner }}"
+        run: |
+          sudo -E SPIKE_REPORT_MD="$GITHUB_STEP_SUMMARY" SPIKE_REPORT_JSON=report.json \
+            ./probe.test -test.v
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-A-${{ matrix.runner }}
+          path: spikes/38-ci-runner/report.json
+          if-no-files-found: ignore
+
+  # Option C: same binary, run inside a QEMU/KVM guest with a pinned kernel (vimto
+  # + cilium/ci-kernels). Kernel tags are full versions: the image registry keeps
+  # no bare "6.6"/"6.12" tags and may delete old ones; bump them if a pull fails.
+  nested:
+    name: "C · nested VM, kernel ${{ matrix.kernel }}"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["6.6.157", "6.12.111", "longterm"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: spikes/38-ci-runner/go.mod
+          cache-dependency-path: spikes/38-ci-runner/go.sum
+      - name: Toolchain + QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang llvm libbpf-dev iproute2 iputils-ping kmod qemu-system-x86
+          qemu-system-x86_64 --version | head -1
+      - name: KVM access
+        run: |
+          ls -l /dev/kvm || { echo "::warning::/dev/kvm missing on this runner"; exit 1; }
+          sudo chmod 0666 /dev/kvm
+      - name: Install vimto
+        run: CGO_ENABLED=0 go install lmb.io/vimto@latest
+      - name: Build (bpf2go + static test binary)
+        run: |
+          go generate ./...
+          CGO_ENABLED=0 go test -c -o probe.test .
+      - name: Run probes in the guest as root
+        env:
+          SPIKE_TITLE: "option C, guest kernel ${{ matrix.kernel }}"
+        run: |
+          # vimto runs the command as the invoking user; sudo makes that root.
+          # The report is written to the shared repository path, then copied to the summary.
+          start=$(date +%s)
+          set +e
+          sudo -E env "PATH=$PATH" SPIKE_REPORT_MD="$PWD/report.md" SPIKE_REPORT_JSON="$PWD/report.json" \
+            "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
+            exec -- ./probe.test -test.v
+          rc=$?
+          set -e
+          echo "guest run: exit $rc, $(( $(date +%s) - start )) s wall clock (incl. image pull and boot)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; else echo "no report written by the guest" >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $rc
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-C-${{ matrix.kernel }}
+          path: spikes/38-ci-runner/report.json
+          if-no-files-found: ignore
