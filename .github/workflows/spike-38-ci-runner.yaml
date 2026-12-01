@@ -109,7 +109,7 @@ jobs:
         timeout-minutes: 6
         run: |
           start=$(date +%s)
-          sudo timeout -k 10 300 vng --verbose --user root -m 2G -p 2 -r "${{ steps.kernel.outputs.run }}" \
+          sudo timeout -k 10 300 vng --verbose --disable-microvm --user root -m 2G -p 2 -r "${{ steps.kernel.outputs.run }}" \
             --exec 'uname -a; id; cat /proc/cmdline; ls /usr/lib/modules'
           echo "boot smoke (root): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run probes in the guest as root
@@ -119,7 +119,7 @@ jobs:
         run: |
           start=$(date +%s)
           set +e
-          sudo timeout -k 10 400 vng --user root -m 2G -p 2 --rwdir "$PWD" -r "${{ steps.kernel.outputs.run }}" \
+          sudo timeout -k 10 400 vng --disable-microvm --user root -m 2G -p 2 --rwdir "$PWD" -r "${{ steps.kernel.outputs.run }}" \
             --exec "cd '$PWD' && SPIKE_TITLE='$SPIKE_TITLE' SPIKE_REPORT_MD='$PWD/report.md' SPIKE_REPORT_JSON='$PWD/report.json' ./probe.test -test.v"
           rc=$?
           set -e
