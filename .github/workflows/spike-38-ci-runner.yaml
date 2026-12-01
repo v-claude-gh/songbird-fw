@@ -43,8 +43,10 @@ jobs:
       - name: Run probes as root
         env:
           SPIKE_TITLE: "option A, ${{ matrix.runner }}"
+        timeout-minutes: 5
+        # Variables passed with "sudo env": sudo -E drops them on Ubuntu 26.04 (sudo-rs).
         run: |
-          sudo -E SPIKE_REPORT_MD="$GITHUB_STEP_SUMMARY" SPIKE_REPORT_JSON=report.json \
+          sudo env SPIKE_TITLE="$SPIKE_TITLE" SPIKE_REPORT_MD="$GITHUB_STEP_SUMMARY" SPIKE_REPORT_JSON=report.json \
             ./probe.test -test.v
       - if: always()
         uses: actions/upload-artifact@v4
@@ -60,6 +62,7 @@ jobs:
     name: "C · nested VM, kernel ${{ matrix.kernel }}"
     runs-on: ubuntu-latest
     continue-on-error: true
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -85,7 +88,24 @@ jobs:
         run: |
           go generate ./...
           CGO_ENABLED=0 go test -c -o probe.test .
+      # Boot checks isolate "the VM does not start" from "a probe hangs". The first
+      # run of 46712815237 printed nothing for 14 minutes after the kernel pull.
+      - name: Boot smoke test (guest, runner user)
+        timeout-minutes: 4
+        run: |
+          start=$(date +%s)
+          timeout -k 10 180 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
+            exec -- sh -c 'uname -a; id; ls /usr/sbin/ip /usr/bin/ping /bin/bash 2>&1; true'
+          echo "boot smoke (user): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Boot smoke test (guest, root)
+        timeout-minutes: 4
+        run: |
+          start=$(date +%s)
+          sudo timeout -k 10 180 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
+            exec -- sh -c 'uname -a; id'
+          echo "boot smoke (root): $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run probes in the guest as root
+        timeout-minutes: 6
         env:
           SPIKE_TITLE: "option C, guest kernel ${{ matrix.kernel }}"
         run: |
@@ -93,12 +113,12 @@ jobs:
           # The report is written to the shared repository path, then copied to the summary.
           start=$(date +%s)
           set +e
-          sudo -E env "PATH=$PATH" SPIKE_REPORT_MD="$PWD/report.md" SPIKE_REPORT_JSON="$PWD/report.json" \
-            "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
+          sudo env "PATH=$PATH" SPIKE_TITLE="$SPIKE_TITLE" SPIKE_REPORT_MD="$PWD/report.md" SPIKE_REPORT_JSON="$PWD/report.json" \
+            timeout -k 10 300 "$(go env GOPATH)/bin/vimto" -kernel "ghcr.io/cilium/ci-kernels:${{ matrix.kernel }}" \
             exec -- ./probe.test -test.v
           rc=$?
           set -e
-          echo "guest run: exit $rc, $(( $(date +%s) - start )) s wall clock (incl. image pull and boot)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "guest run: exit $rc, $(( $(date +%s) - start )) s wall clock" | tee -a "$GITHUB_STEP_SUMMARY"
           if [ -f report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; else echo "no report written by the guest" >> "$GITHUB_STEP_SUMMARY"; fi
           exit $rc
       - if: always()

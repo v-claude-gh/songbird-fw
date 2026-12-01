@@ -14,6 +14,7 @@ package cirunner
 import (
 	"bufio"
 	"compress/gzip"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -97,7 +98,10 @@ func TestProbes(t *testing.T) {
 	var results []result
 	for _, p := range probes {
 		start := time.Now()
+		// Progress goes to stderr unbuffered, so a hang shows which probe it is in.
+		fmt.Fprintf(os.Stderr, "[spike] %s start: %s\n", p.id, p.name)
 		detail, err := runSafe(p.run, e)
+		fmt.Fprintf(os.Stderr, "[spike] %s done in %v (err=%v)\n", p.id, time.Since(start).Round(time.Millisecond), err)
 		r := result{ID: p.id, Name: p.name, Required: p.required, Status: pass, Detail: detail, Millis: time.Since(start).Milliseconds()}
 		switch {
 		case err != nil:
@@ -178,7 +182,7 @@ func probeIdentity(*env) (string, error) {
 	var si unix.Sysinfo_t
 	_ = unix.Sysinfo(&si)
 	virt := "?"
-	if out, err := exec.Command("systemd-detect-virt").Output(); err == nil {
+	if out, err := sh("systemd-detect-virt"); err == nil {
 		virt = strings.TrimSpace(string(out))
 	}
 	return fmt.Sprintf("kernel %s; %s; %d CPUs; %d MiB RAM; virt=%s",
@@ -371,7 +375,13 @@ const (
 )
 
 func sh(args ...string) (string, error) {
-	out, err := exec.Command(args[0], args[1:]...).CombinedOutput()
+	// Every external command is bounded: a hung tool must fail one probe, not the job.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
+	if ctx.Err() != nil {
+		err = fmt.Errorf("timeout after 30s")
+	}
 	if err != nil {
 		return string(out), fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}
